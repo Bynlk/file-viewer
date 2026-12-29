@@ -217,6 +217,60 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         if (!open) return;
         setFileIndex(fileList.length > 0 ? Math.min(Math.max(initialIndex, 0), fileList.length - 1) : 0);
     }, [open, initialIndex, fileList]);
+    /*
+     * 파일 넘김 효과(0.2.52 — 하디링크 사용자 지정 "자연스럽게 넘어가도록").
+     * 본문을 감싼 층(slideRef)을 옮긴다 — 밀 때는 손가락을 따라오고, 넘기면 지금 파일이 옆으로 빠진 뒤 새 파일이 반대쪽에서 미끄러져 들어온다.
+     * 단추 · 방향키 · 썸네일로 넘길 때는 들어오는 것만 한다. 사용자가 움직임 줄이기를 켰으면 하지 않는다.
+     */
+    const slideRef = useRef<HTMLDivElement | null>(null);
+    const slideDirRef = useRef(0); // 다음 파일이 들어올 쪽 — 1 은 오른쪽에서(다음), -1 은 왼쪽에서(이전)
+    const reduceMotion = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const moveToFile = useCallback(
+        (next: number) => {
+            setFileIndex((current) => {
+                const target = Math.min(Math.max(next, 0), Math.max(fileList.length - 1, 0));
+                if (target !== current && !reduceMotion) slideDirRef.current = target > current ? 1 : -1;
+                return target;
+            });
+        },
+        [fileList.length, reduceMotion],
+    );
+    useLayoutEffect(() => {
+        const el = slideRef.current;
+        const dir = slideDirRef.current;
+        slideDirRef.current = 0;
+        if (!el) return;
+        if (!dir) {
+            el.style.transition = "none";
+            el.style.transform = "";
+            return;
+        }
+        el.style.transition = "none";
+        el.style.transform = `translateX(${dir * Math.round(el.clientWidth * 0.35)}px)`;
+        el.style.opacity = "0";
+        void el.offsetWidth; // 시작 자리를 먼저 그리게 한다
+        el.style.transition = "transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease-out";
+        el.style.transform = "translateX(0)";
+        el.style.opacity = "1";
+        // 들어온 뒤에는 변환을 지운다 — 변환이 남아 있으면 안쪽의 고정(fixed) 요소가 이 층을 기준으로 놓인다.
+        // 시간으로 지우면 느린 기기에서 효과가 덜 끝난 채 지워져 마지막에 툭 튄다 — 옮김이 실제로 끝났을 때 지운다(못 받으면 0.6초 뒤).
+        const finish = () => {
+            el.removeEventListener("transitionend", onEnd);
+            window.clearTimeout(fallback);
+            el.style.transition = "none";
+            el.style.transform = "";
+            el.style.opacity = "";
+        };
+        const onEnd = (event: TransitionEvent) => {
+            if (event.target === el && event.propertyName === "transform") finish();
+        };
+        el.addEventListener("transitionend", onEnd);
+        const fallback = window.setTimeout(finish, 600);
+        return () => {
+            el.removeEventListener("transitionend", onEnd);
+            window.clearTimeout(fallback);
+        };
+    }, [fileIndex]);
     // 아래 전체 로직이 보는 활성 파일 — 인덱스가 바뀌면 로드 체인이 새 파일로 다시 돈다.
     const file = fileList.length > 0 ? (fileList[fileIndex] ?? keptFileProp) : keptFileProp;
     // 지금 파일이 든 묶음의 순번들(0.2.41) — 두 장 이상일 때만 아래 썸네일 줄을 띄운다.
@@ -575,15 +629,15 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         const handleNavKey = (event: KeyboardEvent) => {
             if (event.key === "ArrowLeft") {
                 event.preventDefault();
-                setFileIndex((index) => Math.max(index - 1, 0));
+                moveToFile(fileIndex - 1);
             } else if (event.key === "ArrowRight") {
                 event.preventDefault();
-                setFileIndex((index) => Math.min(index + 1, fileList.length - 1));
+                moveToFile(fileIndex + 1);
             }
         };
         document.addEventListener("keydown", handleNavKey);
         return () => document.removeEventListener("keydown", handleNavKey);
-    }, [open, fileList.length, file?.name, detectedMime]);
+    }, [open, fileList.length, file?.name, detectedMime, moveToFile, fileIndex]);
 
     /**
      * 다음 · 이전 — PDF 는 쪽을 먼저 넘기고 끝 쪽에서 파일을 넘긴다, 그 밖은 파일을 넘긴다(0.2.27).
@@ -592,16 +646,17 @@ export const FileViewer: React.FC<FileViewerProps> = ({
     const isPdfNow = resolveFileType(file?.name || "", detectedMime) === "pdf";
     const goNext = useCallback(() => {
         if (isPdfNow && numPages && pageNumber < numPages) return goToNextPage();
-        if (fileList.length > 1 && fileIndex < fileList.length - 1) setFileIndex(fileIndex + 1);
-    }, [isPdfNow, numPages, pageNumber, goToNextPage, fileList.length, fileIndex]);
+        if (fileList.length > 1 && fileIndex < fileList.length - 1) moveToFile(fileIndex + 1);
+    }, [isPdfNow, numPages, pageNumber, goToNextPage, fileList.length, fileIndex, moveToFile]);
     const goPrev = useCallback(() => {
         if (isPdfNow && numPages && pageNumber > 1) return goToPrevPage();
-        if (fileList.length > 1 && fileIndex > 0) setFileIndex(fileIndex - 1);
-    }, [isPdfNow, numPages, pageNumber, goToPrevPage, fileList.length, fileIndex]);
+        if (fileList.length > 1 && fileIndex > 0) moveToFile(fileIndex - 1);
+    }, [isPdfNow, numPages, pageNumber, goToPrevPage, fileList.length, fileIndex, moveToFile]);
 
     // 좌우 스와이프(터치) — 사진 · 그 밖은 파일, PDF 는 쪽(끝 쪽에서 파일). 0.2.27 에서 PDF 를 넣었다(그 전엔 PDF 를 뺐다).
     // 확대 중(scale>1)에는 패닝과 겹치므로 끈다. 두 손가락이 한 번이라도 닿은 동작(핀치)은 손가락을 다 뗄 때까지 넘기지 않는다 —
     // 핀치를 끝내며 한 손가락이 옆으로 크게 움직여 파일이 넘어가던 것을 막는다.
+    // 0.2.52 — 파일을 넘길 때(PDF 쪽 넘김은 빼고) 본문이 손가락을 따라오고, 놓으면 빠지거나 제자리로 돌아간다.
     useEffect(() => {
         if (!open || !swipe) return;
         if (!isPdfNow && fileList.length <= 1) return;
@@ -609,14 +664,54 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         let startX = 0;
         let startY = 0;
         let multi = false;
+        let dragging = false; // 가로로 끄는 중(본문이 손가락을 따라온다)
+        let lastX = 0; // 놓기 직전 움직임 — 짧고 빠르게 튕겨 민 것도 넘기려고 속도를 본다
+        let lastT = 0;
+        let velocity = 0; // px/ms(왼쪽이 음수)
+        let decided = false; // 가로 · 세로를 정했는가
+        const followable = !isPdfNow && !reduceMotion; // 파일 넘김만 따라오게 한다 — PDF 는 쪽이 넘어가 층을 옮기면 안 된다
+        const canPrevFile = fileIndex > 0;
+        const canNextFile = fileIndex < fileList.length - 1;
+        const setX = (x: number, transition: string) => {
+            const el = slideRef.current;
+            if (!el) return;
+            el.style.transition = transition;
+            el.style.transform = x ? `translateX(${x}px)` : "";
+        };
         const handleTouchStart = (event: TouchEvent) => {
             if (event.touches.length > 1) {
                 multi = true;
+                if (dragging) setX(0, "transform 0.2s ease-out");
+                dragging = false;
                 return;
             }
             multi = false;
+            dragging = false;
+            decided = false;
             startX = event.touches[0]?.clientX ?? 0;
             startY = event.touches[0]?.clientY ?? 0;
+            lastX = startX;
+            lastT = event.timeStamp;
+            velocity = 0;
+        };
+        const handleTouchMove = (event: TouchEvent) => {
+            if (!followable || multi || event.touches.length !== 1) return;
+            const x = event.touches[0]?.clientX ?? 0;
+            const dx = x - startX;
+            const dy = (event.touches[0]?.clientY ?? 0) - startY;
+            const dt = event.timeStamp - lastT;
+            if (dt > 0) velocity = 0.8 * ((x - lastX) / dt) + 0.2 * velocity;
+            lastX = x;
+            lastT = event.timeStamp;
+            if (!decided) {
+                if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+                decided = true;
+                dragging = Math.abs(dx) > Math.abs(dy);
+            }
+            if (!dragging) return;
+            // 넘길 파일이 없는 쪽으로는 덜 따라온다(끝이라는 느낌)
+            const blocked = (dx > 0 && !canPrevFile) || (dx < 0 && !canNextFile);
+            setX(blocked ? dx * 0.3 : dx, "none");
         };
         const handleTouchEnd = (event: TouchEvent) => {
             if (event.touches.length > 0) return; // 아직 손가락이 남아 있다
@@ -626,17 +721,39 @@ export const FileViewer: React.FC<FileViewerProps> = ({
             }
             const deltaX = (event.changedTouches[0]?.clientX ?? 0) - startX;
             const deltaY = (event.changedTouches[0]?.clientY ?? 0) - startY;
-            if (Math.abs(deltaX) < 60 || Math.abs(deltaY) > Math.abs(deltaX)) return;
-            if (deltaX < 0) goNext();
-            else goPrev();
+            const wasDragging = dragging;
+            dragging = false;
+            const horizontal = Math.abs(deltaY) <= Math.abs(deltaX);
+            const pass = Math.abs(deltaX) >= 60 && horizontal;
+            // 짧게 튕겨 민 것(20px 넘게, 같은 쪽으로 빠르게) — 끌던 중이면 넘긴다. 손을 멈췄다 떼면(80ms 넘게) 속도는 없는 셈이다
+            const recent = event.timeStamp - lastT < 80;
+            const flick = wasDragging && recent && horizontal && Math.abs(deltaX) >= 20 && Math.abs(velocity) >= 0.35 && Math.sign(velocity) === Math.sign(deltaX);
+            if (!wasDragging) {
+                if (!pass) return;
+                if (deltaX < 0) goNext();
+                else goPrev();
+                return;
+            }
+            const go = (pass || flick) && (deltaX < 0 ? canNextFile : canPrevFile);
+            const el = slideRef.current;
+            if (!go || !el) {
+                setX(0, "transform 0.22s ease-out");
+                return;
+            }
+            // 지금 파일을 민 쪽으로 빼낸 뒤 넘긴다 — 새 파일은 반대쪽에서 들어온다(위 useLayoutEffect)
+            const out = deltaX < 0 ? -el.clientWidth : el.clientWidth;
+            setX(out, "transform 0.16s ease-in");
+            window.setTimeout(() => (deltaX < 0 ? goNext() : goPrev()), 150);
         };
         document.addEventListener("touchstart", handleTouchStart, { passive: true });
+        document.addEventListener("touchmove", handleTouchMove, { passive: true });
         document.addEventListener("touchend", handleTouchEnd, { passive: true });
         return () => {
             document.removeEventListener("touchstart", handleTouchStart);
+            document.removeEventListener("touchmove", handleTouchMove);
             document.removeEventListener("touchend", handleTouchEnd);
         };
-    }, [open, swipe, isPdfNow, fileList.length, scale, goNext, goPrev]);
+    }, [open, swipe, isPdfNow, fileList.length, fileIndex, scale, goNext, goPrev, reduceMotion]);
 
     // 키보드 이벤트 핸들러 (PDF 페이지 이동용)
     useEffect(() => {
@@ -716,19 +833,22 @@ export const FileViewer: React.FC<FileViewerProps> = ({
 
     // 로딩 상태 관리 — 표시를 잠깐(180ms) 늦춰, 다중 파일에서 이미지를 빠르게 넘길 때
     // 전체 화면 로딩이 이전 이미지를 덮으며 번쩍이지 않게 한다(그 안에 로드가 끝나면 아예 안 보인다).
+    // 닫혀 있을 때는 켜지 않는다(0.2.50) — 닫힌 채 마운트하면 loading 첫 값(true)으로 표시가 켜졌는데, 닫힌 동안은 로딩 막대가
+    // 그려지지 않아 끄는 쪽(onComplete)이 불리지 않았고, 열어도 표시가 남아 본문(PDF Document)을 영영 그리지 않았다.
     useEffect(() => {
-        if (loading) {
+        if (loading && open) {
             const timer = window.setTimeout(() => setShowLoading(true), 180);
             return () => window.clearTimeout(timer);
         }
         // 로딩이 끝난 뒤의 showLoading 해제는 Loading 컴포넌트 onComplete 가 처리한다.
-    }, [loading]);
+    }, [loading, open]);
 
     // 파일 미리보기용 URL 생성
     const generateFileUrl = async () => {
         if (!file) return;
 
         setLoading(true);
+        setShowLoading(false); // 앞에서 남은 표시를 걷는다 — 이번 로드가 길면 위 효과가 다시 켠다
         setError("");
         setPdfPassword("");
         setPdfPasswordAsk("");
@@ -797,8 +917,74 @@ export const FileViewer: React.FC<FileViewerProps> = ({
      */
     const printType = file ? resolveFileType(file.name, detectedMime) : "";
     const canPrint = Boolean(fileUrl) && !error && ["pdf", "image", "html", "text", "code"].includes(printType);
+    const [printing, setPrinting] = useState(false);
+    /**
+     * PDF 인쇄(0.2.53) — 뷰어가 이미 연 문서(pdf.js)를 쪽마다 그림으로 그려 이 창 그대로 찍는다(인쇄 때만 그림 묶음만 보이게).
+     * 전에는 숨은 iframe 에 PDF 를 넣고 그 창을 찍었는데, PC 앱(Tauri · WebView2)은 PDF 를 담은 iframe 을
+     * frame-ancestors 'none' 으로 막아 인쇄 단추가 아무 일도 하지 않았다(2026-12-29 업무함 PC 앱 보고). 브라우저 PDF 뷰어를 거치지 않으니 어디서나 같다.
+     */
+    const printPdfDocument = async (doc: PdfDocument) => {
+        const marker = "data-file-viewer-print";
+        const urls: string[] = [];
+        const root = document.createElement("div");
+        root.setAttribute(marker, "");
+        const style = document.createElement("style");
+        style.textContent =
+            `@media screen{[${marker}]{display:none!important}}` +
+            `@media print{@page{margin:0}html,body{margin:0!important;padding:0!important;background:#fff!important}` +
+            `body>*:not([${marker}]){display:none!important}[${marker}]{display:block!important}` +
+            `[${marker}] img{display:block;width:100%;height:100vh;object-fit:contain;break-inside:avoid;break-after:page;page-break-after:always}` +
+            `[${marker}] img:last-child{break-after:auto;page-break-after:auto}}`;
+        const cleanup = () => {
+            window.removeEventListener("afterprint", cleanup);
+            root.remove();
+            style.remove();
+            urls.forEach((url) => URL.revokeObjectURL(url));
+            urls.length = 0;
+        };
+        try {
+            for (let n = 1; n <= doc.numPages; n += 1) {
+                const page = await doc.getPage(n);
+                // 2배(약 144dpi) — 종이에서 글자가 흐려 보이지 않을 만큼, 쪽이 많아도 메모리가 넘치지 않을 만큼.
+                const viewport = page.getViewport({ scale: 2 });
+                const canvas = document.createElement("canvas");
+                canvas.width = Math.floor(viewport.width);
+                canvas.height = Math.floor(viewport.height);
+                const context = canvas.getContext("2d");
+                if (!context) throw new Error("canvas");
+                context.fillStyle = "#fff";
+                context.fillRect(0, 0, canvas.width, canvas.height);
+                await page.render({ canvasContext: context, viewport, canvas } as Parameters<typeof page.render>[0]).promise;
+                const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+                canvas.width = 0;
+                canvas.height = 0;
+                if (!blob) throw new Error("canvas");
+                const url = URL.createObjectURL(blob);
+                urls.push(url);
+                const img = new Image();
+                img.src = url;
+                await img.decode().catch(() => undefined);
+                root.appendChild(img);
+            }
+            document.head.appendChild(style);
+            document.body.appendChild(root);
+            // 인쇄 창을 닫으면 걷는다. afterprint 를 못 받는 브라우저를 위해 1분 뒤에도 걷는다.
+            window.addEventListener("afterprint", cleanup);
+            window.setTimeout(cleanup, 60_000);
+            window.print();
+        } catch (error) {
+            console.error("인쇄 오류:", error);
+            cleanup();
+        }
+    };
     const handlePrint = () => {
-        if (!canPrint) return;
+        if (!canPrint || printing) return;
+        const pdfDocument = pdfDocRef.current;
+        if (printType === "pdf" && pdfDocument) {
+            setPrinting(true);
+            void printPdfDocument(pdfDocument).finally(() => setPrinting(false));
+            return;
+        }
         const escapeHtml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         const iframe = document.createElement("iframe");
         iframe.setAttribute("aria-hidden", "true");
@@ -815,10 +1001,17 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         iframe.onload = () => {
             const win = iframe.contentWindow;
             if (!win) return;
-            // 인쇄 창을 닫은 뒤 걷는다 — 바로 지우면 일부 브라우저가 빈 종이를 찍는다. 못 받는 브라우저를 위해 1분 뒤에도 걷는다.
-            const cleanup = () => window.setTimeout(() => iframe.remove(), 0);
-            win.addEventListener("afterprint", cleanup);
             window.setTimeout(() => iframe.isConnected && iframe.remove(), 60_000);
+            // 인쇄 창을 닫은 뒤 걷는다 — 바로 지우면 일부 브라우저가 빈 종이를 찍는다. 못 받는 브라우저를 위해 1분 뒤에도 걷는다.
+            // 틀이 막혀(다른 출처 오류 화면) 창에 손댈 수 없으면 오류만 남기고 걷는다 — 전에는 여기서 예외가 나 인쇄 없이 멈췄다.
+            const cleanup = () => window.setTimeout(() => iframe.remove(), 0);
+            try {
+                win.addEventListener("afterprint", cleanup);
+            } catch (error) {
+                console.error("인쇄 오류:", error);
+                cleanup();
+                return;
+            }
             // PDF 는 브라우저 PDF 뷰어가 문서를 다 그린 뒤 찍어야 빈 장이 나오지 않는다.
             window.setTimeout(() => {
                 try {
@@ -1850,10 +2043,6 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         onClose();
     };
 
-    if (!file) return null;
-
-    const fileType = resolveFileType(file.name, detectedMime);
-
     // PDF 렌더 회전값(자체 회전 + 사용자 회전)을 0/90/180/270 으로 정규화한다.
     const effectivePdfRotation = (((pageBaseRotation + rotation) % 360) + 360) % 360;
 
@@ -1885,11 +2074,17 @@ export const FileViewer: React.FC<FileViewerProps> = ({
     // 넘길 쪽을 뒤에서 미리 받아 그려 둔다(0.2.45) — 쪽 · 폭 · 회전 · 문서가 바뀌고 잠깐(0.4초) 뒤.
     // 첫 쪽이 그려진 순간에 바로 그리면 썸네일 목록이 서며 폭이 바뀌어, 다른 폭으로 그린 것이 쓰이지 못했다.
     useEffect(() => {
-        if (!pdfDoc) return;
+        if (!file || !pdfDoc) return;
         const timer = window.setTimeout(prerenderPdfNeighbors, 400);
         return () => window.clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pdfDoc, pageNumber, pdfRenderWidth, rotation]);
+
+    // 조기 return 은 모든 훅 아래에 둔다(0.2.50) — 닫힌 채(file 없음) 마운트된 뒤 파일을 넣어 열면
+    // 위 useEffect 가 그때 처음 불려 훅 수가 달라지고 React #310 으로 앱 전체가 죽었다.
+    if (!file) return null;
+
+    const fileType = resolveFileType(file.name, detectedMime);
 
     // 모바일 PDF 오버스크롤 여백: 문서 둘레에 (뷰포트 − 최소가시폭)만큼 스크롤 여백을 둬서
     // 핀치/스크롤로 문서를 구석까지 밀어둘 수 있게 한다(최소 PDF_OVERSCROLL_MIN_VISIBLE 은 남음).
@@ -3015,7 +3210,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
                             <Tooltip title={t.prevFile}>
                                 <span style={{ display: "inline-flex" }}>
                                     <IconButton
-                                        onClick={() => setFileIndex((index) => Math.max(index - 1, 0))}
+                                        onClick={() => moveToFile(fileIndex - 1)}
                                         disabled={fileIndex <= 0}
                                         size="medium"
                                         sx={{
@@ -3034,7 +3229,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
                             <Tooltip title={t.nextFile}>
                                 <span style={{ display: "inline-flex" }}>
                                     <IconButton
-                                        onClick={() => setFileIndex((index) => Math.min(index + 1, fileList.length - 1))}
+                                        onClick={() => moveToFile(fileIndex + 1)}
                                         disabled={fileIndex >= fileList.length - 1}
                                         size="medium"
                                         sx={{
@@ -3248,6 +3443,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
                         <Tooltip title={t.print}>
                             <IconButton
                                 onClick={handlePrint}
+                                disabled={printing}
                                 size="medium"
                                 sx={{
                                     color: "grey.300",
@@ -3331,7 +3527,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
             {!floating && show.fileNav && !isMobile && fileList.length > 1 && fileIndex > 0 ? (
                 <IconButton
                     aria-label={t.prevFile}
-                    onClick={() => setFileIndex((index) => Math.max(index - 1, 0))}
+                    onClick={() => moveToFile(fileIndex - 1)}
                     sx={{
                         position: "fixed",
                         left: 12,
@@ -3352,7 +3548,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
             {!floating && show.fileNav && !isMobile && fileList.length > 1 && fileIndex < fileList.length - 1 ? (
                 <IconButton
                     aria-label={t.nextFile}
-                    onClick={() => setFileIndex((index) => Math.min(index + 1, fileList.length - 1))}
+                    onClick={() => moveToFile(fileIndex + 1)}
                     sx={{
                         position: "fixed",
                         right: 12,
@@ -3380,7 +3576,10 @@ export const FileViewer: React.FC<FileViewerProps> = ({
                 }}
                 onContextMenu={(e) => e.preventDefault()}
             >
-                {renderFileContent()}
+                {/* 넘김 효과 층(0.2.52) — 넘길 때만 옮기고 평소에는 변환을 걸지 않는다(사진 확대 층과 겹치지 않게) */}
+                <Box ref={slideRef} sx={{ width: "100%", height: "100%" }}>
+                    {renderFileContent()}
+                </Box>
             </DialogContent>
 
             {/* 묶음 썸네일 줄(0.2.41) — 지금 파일이 묶음(group)이면 그 묶음 사진을 아래에 늘어놓고, 누르면 그 사진으로 간다. */}
@@ -3411,7 +3610,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
                                 data-active={active ? "true" : undefined}
                                 aria-label={item?.name}
                                 aria-current={active ? "true" : undefined}
-                                onClick={() => setFileIndex(index)}
+                                onClick={() => moveToFile(index)}
                                 sx={{
                                     flexShrink: 0,
                                     width: 56,

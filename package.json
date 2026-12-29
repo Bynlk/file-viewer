@@ -1,6 +1,6 @@
 {
     "name": "@ehfuse/file-viewer",
-    "version": "0.2.49",
+    "version": "0.2.53",
     "type": "module",
     "description": "React 파일 미리보기 다이얼로그 (이미지/PDF/텍스트/코드/HTML/스프레드시트/비디오/오디오, MUI 기반)",
     "publishConfig": {
@@ -53,8 +53,9 @@
     "scripts": {
         "build": "node build.js",
         "type-check": "npx tsc --noEmit",
+        "lint": "eslint src",
         "prepare": "npm run build",
-        "prepublishOnly": "npm run build"
+        "prepublishOnly": "npm run lint && npm run build"
     },
     "peerDependencies": {
         "@ehfuse/mui-fadeout-loading-progress": ">=1.0.0",
@@ -80,7 +81,11 @@
         "@types/node": "^24.8.1",
         "@types/react": "^19.0.0",
         "@types/react-dom": "^19.0.0",
+        "@typescript-eslint/eslint-plugin": "^8.75.0",
+        "@typescript-eslint/parser": "^8.75.0",
         "esbuild": "^0.25.11",
+        "eslint": "^10.16.0",
+        "eslint-plugin-react-hooks": "^7.1.1",
         "exceljs": "^4.4.0",
         "react": "^19.2.4",
         "react-dom": "^19.2.4",
